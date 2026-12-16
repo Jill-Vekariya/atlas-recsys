@@ -40,6 +40,8 @@ future cohort. Content features may recover some controlled cold-start items
 without improving aggregate NDCG. Shipping the most complex model by default
 would therefore not be an evidence-backed policy.
 
+The [validation cohort sensitivity](VALIDATION_COHORT_SENSITIVITY.md) reweights the saved returning- and new-user means to show how the validation margin changes with user mix.
+
 ## Next experiment (not yet performed)
 
 Investigate performance by new versus returning users, candidate retrieval

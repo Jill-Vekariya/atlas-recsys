@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import math
 from pathlib import Path
 
 
@@ -49,12 +50,80 @@ def summarize(report):
     }
 
 
+def _unit_interval(value):
+    return type(value) in (int, float) and math.isfinite(value) and 0 <= value <= 1
+
+
+def cohort_sensitivity(summary, candidate, returning_shares):
+    """Reweight recorded validation cohort means at specified user mixes."""
+    if summary["split"] != "validation":
+        raise ValueError("Cohort sensitivity requires a validation report")
+    if candidate == "popularity" or candidate not in summary["models"]:
+        raise ValueError("Choose a recorded candidate other than popularity")
+    if summary["returning_users"] <= 0 or summary["new_users"] <= 0:
+        raise ValueError("Both cohorts must contain evaluated users")
+    shares = list(returning_shares)
+    if not shares or not all(_unit_interval(share) for share in shares):
+        raise ValueError("Provide finite returning-user shares from 0 to 1")
+
+    observed_share = summary["returning_users"] / summary["total_users"]
+
+    def mixture(result, share):
+        return share * result["returning_ndcg_at_10"] + (1 - share) * result["new_user_ndcg_at_10"]
+
+    chosen = summary["models"][candidate]
+    baseline = summary["models"]["popularity"]
+    for result in (chosen, baseline):
+        score_keys = ("returning_ndcg_at_10", "new_user_ndcg_at_10", "overall_ndcg_at_10")
+        if not all(_unit_interval(result[key]) for key in score_keys):
+            raise ValueError("Both cohort means and overall NDCG@10 must be recorded and finite")
+        observed_score = mixture(result, observed_share)
+        if not math.isclose(observed_score, result["overall_ndcg_at_10"], rel_tol=0, abs_tol=1e-9):
+            raise ValueError("The observed cohort mix does not reproduce the recorded overall mean")
+
+    rows = []
+    for share in sorted(set(shares) | {observed_share}):
+        candidate_score = mixture(chosen, share)
+        baseline_score = mixture(baseline, share)
+        rows.append(
+            {
+                "returning_user_share": share,
+                "is_observed_mix": share == observed_share,
+                "candidate_ndcg_at_10": candidate_score,
+                "popularity_ndcg_at_10": baseline_score,
+                "candidate_minus_popularity": candidate_score - baseline_score,
+            }
+        )
+    return {
+        "candidate": candidate,
+        "metric": "macro NDCG@10",
+        "rows": rows,
+        "scope": "Descriptive validation reweighting with fixed cohort means and no new selection.",
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--report", type=Path, required=True)
+    parser.add_argument("--candidate", help="Validation model to compare with popularity")
+    parser.add_argument(
+        "--returning-share",
+        action="append",
+        type=float,
+        help="Scenario fraction from 0 to 1, repeatable. Also report the observed mix.",
+    )
     args = parser.parse_args()
-    report = json.loads(args.report.read_text(encoding="utf-8"))
-    print(json.dumps(summarize(report), indent=2))
+    if bool(args.candidate) != bool(args.returning_share):
+        parser.error("--candidate and --returning-share must be supplied together")
+    try:
+        report = json.loads(args.report.read_text(encoding="utf-8"))
+        result = summarize(report)
+        if args.candidate:
+            sensitivity = cohort_sensitivity(result, args.candidate, args.returning_share)
+            result["cohort_sensitivity"] = sensitivity
+    except (OSError, ValueError) as exc:
+        parser.error(str(exc))
+    print(json.dumps(result, indent=2))
 
 
 if __name__ == "__main__":
